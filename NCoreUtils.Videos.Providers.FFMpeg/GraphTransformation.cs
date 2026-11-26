@@ -9,13 +9,13 @@ internal sealed class GraphTransformation : ProcessorBase<AVFrame, AVFrame>
 
     private AVFilterGraph Graph { get; }
 
-    private AVFilterContext InBuffer { get; }
+    private AVBufferSourceContext InBuffer { get; }
 
-    private AVFilterContext OutBuffer { get; }
+    private AVBufferSinkContext OutBuffer { get; }
 
     private AVFrame Frame { get; }
 
-    public GraphTransformation(AVFilterGraph graph, AVFilterContext inBuffer, AVFilterContext outBuffer, IConsumer<AVFrame> consumer)
+    public GraphTransformation(AVFilterGraph graph, AVBufferSourceContext inBuffer, AVBufferSinkContext outBuffer, IConsumer<AVFrame> consumer)
         : base(consumer)
     {
         Graph = graph ?? throw new ArgumentNullException(nameof(graph));
@@ -28,17 +28,17 @@ internal sealed class GraphTransformation : ProcessorBase<AVFrame, AVFrame>
     {
         if (item is null)
         {
-            InBuffer.BufferSrcAddFlushFrame();
+            InBuffer.AddFlushFrame();
         }
         else
         {
-            InBuffer.BufferSrcAddFrame(item);
+            InBuffer.AddFrame(item);
         }
     }
 
     protected override bool TryProduceOutput([MaybeNullWhen(false)] out AVFrame result)
     {
-        if (OutBuffer.BufferSinkGetFrame(Frame))
+        if (OutBuffer.TryGetFrame(Frame))
         {
             result = Frame;
             return true;

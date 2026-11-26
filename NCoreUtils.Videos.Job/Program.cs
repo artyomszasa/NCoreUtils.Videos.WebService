@@ -18,6 +18,8 @@ var configuration = new ConfigurationBuilder()
     .SetBasePath(Environment.CurrentDirectory)
     .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
     .AddJsonFile("secrets/appsettings.json", optional: true, reloadOnChange: false)
+    // same prefix as the web service, e.g. VIDEOS_S3Proxy__Endpoint
+    .AddEnvironmentVariables("VIDEOS_")
     .Build();
 
 await using var services = new ServiceCollection()
@@ -31,6 +33,14 @@ await using var services = new ServiceCollection()
     .AddFFMpegVideoResizer()
     // source/destination handlers
     .AddResourceFactories()
+#if EnableR2Storage
+    // S3 proxy (Cloudflare R2) client used by the r2:// resources
+    .AddS3StorageClient(configuration["S3Proxy:Endpoint"] switch
+    {
+        null or "" => throw new InvalidOperationException("No S3 proxy endpoint configured (S3Proxy:Endpoint)."),
+        var endpoint => endpoint
+    })
+#endif
 #if EnableGoogleCloudStorage
 #if EnableGoogleMetadataServer
     .AddGoogleCloudMetadataServer()

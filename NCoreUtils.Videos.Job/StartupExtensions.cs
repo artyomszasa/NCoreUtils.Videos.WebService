@@ -82,5 +82,13 @@ internal static class StartupExtensions
             // Azure Bloc Storage
             .AddAzureBlobResourceFactory()
 #endif
+#if EnableR2Storage
+            // Cloudflare R2 (r2://bucket/key) through the JSON based S3 proxy
+            .AddS3ProxyResourceFactory()
+#endif
+#if EnableLocalStorage
+            // locally mounted fs
+            .AddFileSystemResourceFactory()
+#endif
         );
 }

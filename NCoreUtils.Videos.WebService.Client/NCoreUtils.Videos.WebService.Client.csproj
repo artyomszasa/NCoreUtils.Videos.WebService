@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <!-- <TargetFrameworks>net8.0;net6.0;netstandard2.1</TargetFrameworks> -->
-    <TargetFrameworks>net8.0</TargetFrameworks>
+    <TargetFrameworks>net10.0;net8.0</TargetFrameworks>
     <RootNamespace>NCoreUtils</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
@@ -10,10 +10,17 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="$(FxNugetVersion)" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="$(FxNugetVersion)" />
+  </ItemGroup>
+  <ItemGroup Condition=" '$(TargetFramework)' != 'netstandard2.1' ">
+    <PackageReference Include="NCoreUtils.Extensions.Memory.Uri" Version="8.0.0" Condition=" '$(TargetFramework)' == 'net8.0' " />
+    <PackageReference Include="NCoreUtils.Extensions.Memory.Uri" Version="10.0.0" Condition=" '$(TargetFramework)' == 'net10.0' " />
+  </ItemGroup>
+  <ItemGroup Condition=" '$(TargetFramework)' == 'net8.0' ">
     <PackageReference Include="NCoreUtils.Extensions.Collections" Version="8.0.0" />
     <PackageReference Include="NCoreUtils.IO" Version="8.0.0" />
   </ItemGroup>
-  <ItemGroup Condition=" '$(TargetFramework)' != 'netstandard2.1' ">
-    <PackageReference Include="NCoreUtils.Extensions.Memory.Uri" Version="8.0.0" />
+  <ItemGroup Condition=" '$(TargetFramework)' == 'net10.0' ">
+    <PackageReference Include="NCoreUtils.Extensions.Collections" Version="10.0.0" />
+    <PackageReference Include="NCoreUtils.IO" Version="10.0.0" />
   </ItemGroup>
 </Project>

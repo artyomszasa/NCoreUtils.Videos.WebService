@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using NCoreUtils.FFMpeg;
@@ -17,11 +18,11 @@ public sealed class Video(
     {
         public AVFilterGraph Graph { get; }
 
-        public AVFilterContext Src { get; }
+        public AVBufferSourceContext Src { get; }
 
-        public AVFilterContext Sink { get; }
+        public AVBufferSinkContext Sink { get; }
 
-        public GraphConfiguration(AVFilterGraph graph, AVFilterContext src, AVFilterContext sink)
+        public GraphConfiguration(AVFilterGraph graph, AVBufferSourceContext src, AVBufferSinkContext sink)
         {
             Graph = graph;
             Src = src;
@@ -83,14 +84,71 @@ public sealed class Video(
         {
             if (VideoStreamIndex is int index)
             {
-                var codecParameters = InCtx.Streams[index].CodecParameters;
-                return new(codecParameters.Width, codecParameters.Height);
+                var stream = InCtx.Streams[index];
+                return GetDisplaySize(stream.CodecParameters.Width, stream.CodecParameters.Height, GetRotation(stream));
             }
             return default;
         }
     }
 
-    public int Rotation => 0; // FIXME!!!!
+    /// <summary>
+    /// Clockwise rotation (0, 90, 180 or 270) applied to the decoded frames, see <see cref="GetRotation" />.
+    /// </summary>
+    public int Rotation => VideoStreamIndex is int index ? GetRotation(InCtx.Streams[index]) : 0;
+
+    /// <summary>
+    /// Clockwise rotation (0, 90, 180 or 270) the frames of the stream must be displayed with according to its display
+    /// matrix (e.g. videos recorded in portrait mode by phones), same as the autorotation of the ffmpeg CLI. Mirroring
+    /// and arbitrary angles are not supported (0 is returned).
+    /// </summary>
+    private static int GetRotation(AVStreamView stream)
+    {
+        if (!stream.CodecParameters.TryGetCodedSideData(AVPacketSideDataType.AV_PKT_DATA_DISPLAYMATRIX, out var data)
+            || data.Length != 9 * sizeof(int))
+        {
+            return 0;
+        }
+        // see av_display_rotation_get (16.16 fixed point values, the scale cancels out)
+        var m = MemoryMarshal.Cast<byte, int>(data);
+        var scale0 = Math.Sqrt((double)m[0] * m[0] + (double)m[3] * m[3]);
+        var scale1 = Math.Sqrt((double)m[1] * m[1] + (double)m[4] * m[4]);
+        if (scale0 == 0.0 || scale1 == 0.0)
+        {
+            return 0;
+        }
+        var degrees = (int)Math.Round(Math.Atan2(m[1] / scale1, m[0] / scale0) * 180.0 / Math.PI);
+        var normalized = ((degrees % 360) + 360) % 360;
+        return normalized switch
+        {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0
+        };
+    }
+
+    private static Size GetDisplaySize(int width, int height, int rotation)
+        => rotation is 90 or 270 ? new(height, width) : new(width, height);
+
+    /// <summary>
+    /// Adds the filters rotating the decoded frames (<c>transpose</c>, or <c>hflip</c> + <c>vflip</c> for 180°).
+    /// </summary>
+    private static void AddRotationFilters(AVFilterGraph graph, int rotation, List<AVFilterContext> filters)
+    {
+        switch (rotation)
+        {
+            case 90:
+                filters.Add(AVFilterContext.Create(filterName: "transpose", name: "rotate", graph: graph, "dir=clock"));
+                break;
+            case 180:
+                filters.Add(AVFilterContext.Create(filterName: "hflip", name: "rotate-hflip", graph: graph));
+                filters.Add(AVFilterContext.Create(filterName: "vflip", name: "rotate-vflip", graph: graph));
+                break;
+            case 270:
+                filters.Add(AVFilterContext.Create(filterName: "transpose", name: "rotate", graph: graph, "dir=cclock"));
+                break;
+        }
+    }
 
     public string? VideoCodec
         => VideoStreamIndex is int index
@@ -114,6 +172,11 @@ public sealed class Video(
         {
             var streamDuration = stream.GetDuration();
             var codecType = stream.CodecParameters.CodecType;
+            var displaySize = GetDisplaySize(
+                stream.CodecParameters.Width,
+                stream.CodecParameters.Height,
+                codecType == AVMediaType.AVMEDIA_TYPE_VIDEO ? GetRotation(stream) : 0
+            );
             duration = Max(streamDuration, duration);
             streamInfos.Add(new MediaStreamInfo(
                 stream.Index,
@@ -126,8 +189,8 @@ public sealed class Video(
                 },
                 AVCodec.TryFindDecoder(stream.CodecId, out var codec) ? codec.Name : "unknown",
                 duration: streamDuration,
-                width: stream.CodecParameters.Width,
-                height: stream.CodecParameters.Height
+                width: displaySize.Width,
+                height: displaySize.Height
             ));
             if (codecType == AVMediaType.AVMEDIA_TYPE_VIDEO)
             {
@@ -223,6 +286,8 @@ public sealed class Video(
         var buffersink = graph.CreateBufferSink("out");
         // NOTE: disposed by AVFilterGraph
         var txs = new List<AVFilterContext>();
+        // the transformations are computed for the displayed (rotated) size, the frames are rotated first
+        AddRotationFilters(graph, Rotation, txs);
         foreach (var transformation in transformations)
         {
             var tx = transformation.CreateAVFilterContext(graph);
@@ -267,7 +332,7 @@ public sealed class Video(
         var txs = transformations.WhereRealTransformation().ToList();
         // NOTE: disposed by GraphTransformation
         GraphConfiguration? graphConfiguration;
-        if (txs.Count == 0)
+        if (txs.Count == 0 && Rotation == 0)
         {
             graphConfiguration = default;
         }
@@ -584,7 +649,15 @@ public sealed class Video(
             graph: graph,
             "pix_fmts=yuvj422p"
         );
-        AVFilterContext.Link(buffersrc, 0, format, 0);
+        var rotation = new List<AVFilterContext>();
+        AddRotationFilters(graph, GetRotation(istream), rotation);
+        AVFilterContext previous = buffersrc;
+        foreach (var filter in rotation)
+        {
+            AVFilterContext.Link(previous, 0, filter, 0);
+            previous = filter;
+        }
+        AVFilterContext.Link(previous, 0, format, 0);
         AVFilterContext.Link(format, 0, buffersink, 0);
         // VALIDATE ****************************************************************************************************
         graph.Configure();
@@ -604,10 +677,11 @@ public sealed class Video(
         // VIDEO ENCODER CONTEXT ***************************************************************************************
         // NOTE: disposed by the Encoder
         using var encoderContext = AVCodecContext.CreateEncoderContext("mjpeg");
-        encoderContext.Width = decoderContext.Width;
-        encoderContext.Height = decoderContext.Height;
-        encoderContext.CodedWidth = decoderContext.Width;
-        encoderContext.CodedHeight = decoderContext.Height;
+        var thumbnailSize = GetDisplaySize(decoderContext.Width, decoderContext.Height, GetRotation(inStream));
+        encoderContext.Width = thumbnailSize.Width;
+        encoderContext.Height = thumbnailSize.Height;
+        encoderContext.CodedWidth = thumbnailSize.Width;
+        encoderContext.CodedHeight = thumbnailSize.Height;
         encoderContext.TimeBase = inStream.TimeBase;
         encoderContext.PixelFormat = AVPixelFormat.AV_PIX_FMT_YUVJ422P;
         encoderContext.FieldOrder = decoderContext.FieldOrder;
@@ -643,10 +717,11 @@ public sealed class Video(
         using var decoderContext = AVCodecContext.CreateDecoderContext(inStream);
         // IMAGE ENCODER CONTEXT ***************************************************************************************
         using var encoderContext = AVCodecContext.CreateEncoderContext("mjpeg");
-        encoderContext.Width = decoderContext.Width;
-        encoderContext.Height = decoderContext.Height;
-        encoderContext.CodedWidth = decoderContext.Width;
-        encoderContext.CodedHeight = decoderContext.Height;
+        var thumbnailSize = GetDisplaySize(decoderContext.Width, decoderContext.Height, GetRotation(inStream));
+        encoderContext.Width = thumbnailSize.Width;
+        encoderContext.Height = thumbnailSize.Height;
+        encoderContext.CodedWidth = thumbnailSize.Width;
+        encoderContext.CodedHeight = thumbnailSize.Height;
         encoderContext.TimeBase = inStream.TimeBase;
         encoderContext.PixelFormat = AVPixelFormat.AV_PIX_FMT_YUVJ422P;
         encoderContext.FieldOrder = decoderContext.FieldOrder;
@@ -659,58 +734,93 @@ public sealed class Video(
         decoderContext.Open();
         encoderContext.Open();
         cancellationToken.ThrowIfCancellationRequested();
-        using var inFrame = AVFrame.CreateFrame();
+        // two decoder frames: the decoder unreferences the target frame on receive, so the last key frame before the
+        // capture time is kept by decoding into the other one (fallback for videos without a key frame after the
+        // capture time, e.g. videos shorter than the capture time)
+        using var frameA = AVFrame.CreateFrame();
+        using var frameB = AVFrame.CreateFrame();
         using var outFrame = AVFrame.CreateFrame();
         using var inPacket = AVPacket.CreatePacket();
         using var outPacket = AVPacket.CreatePacket();
         using var bsfPacket = AVPacket.CreatePacket();
-        var shouldStop = false;
-        while (!shouldStop && InCtx.ReadFrame(inPacket))
+        var inFrame = frameA;
+        var keyFrame = frameB;
+        var hasKeyFrame = false;
+        var endOfInput = false;
+        AVFrame? selected = null;
+        while (selected is null)
         {
-            if (inStreamIndex == inPacket.StreamIndex)
+            if (InCtx.ReadFrame(inPacket))
             {
+                if (inStreamIndex != inPacket.StreamIndex)
+                {
+                    inPacket.Unref();
+                    continue;
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 decoderContext.SendPacket(inPacket);
-                while (!shouldStop && decoderContext.TryReceiveFrame(inFrame))
-                {
-                    var ts = inFrame.GetPresentationTimestamp(inStream);
-                    if (captureTime.Ticks <= ts.Ticks && inFrame.PictureType == AVPictureType.AV_PICTURE_TYPE_I)
-                    {
-                        gi.Src.BufferSrcAddFrame(inFrame);
-                        if (!gi.Sink.BufferSinkGetFrame(outFrame))
-                        {
-                            throw new InvalidOperationException("Failed to transform frame.");
-                        }
-                        outCtx.WriteHeader();
-                        encoderContext.SendFrame(outFrame);
-                        while (encoderContext.TryReceivePacket(outPacket))
-                        {
-                            using var mjpeg2jpeg = AVBSFContext.AllocContext("mjpeg2jpeg");
-                            mjpeg2jpeg.CopyInParametersFrom(outStream.CodecParameters);
-                            mjpeg2jpeg.Init();
-                            mjpeg2jpeg.SendPacket(outPacket);
-                            if (!mjpeg2jpeg.TryReceivePacket(bsfPacket))
-                            {
-                                throw new InvalidOperationException("Failed to receive packet from mjpeg2jpeg.");
-                            }
-                            bsfPacket.StreamIndex = outStream.Index;
-                            bsfPacket.Position = -1;
-                            outCtx.InterleavedWriteFrame(bsfPacket);
-                            bsfPacket.Unref();
-                            mjpeg2jpeg.SendFlushPacket();
-                            outPacket.Unref();
-                        }
-                        outFrame.Unref();
-                        outCtx.InterleavedFlush();
-                        outCtx.WriteTrailer();
-                        shouldStop = true;
-                        break;
-                    }
-                    inFrame.Unref();
-                }
+                inPacket.Unref();
             }
-            inPacket.Unref();
+            else
+            {
+                // end of input: drain the frames still buffered by the decoder
+                decoderContext.SendFlushPacket();
+                endOfInput = true;
+            }
+            while (decoderContext.TryReceiveFrame(inFrame))
+            {
+                if (inFrame.PictureType != AVPictureType.AV_PICTURE_TYPE_I)
+                {
+                    inFrame.Unref();
+                    continue;
+                }
+                var ts = inFrame.GetPresentationTimestamp(inStream);
+                if (captureTime.Ticks <= ts.Ticks)
+                {
+                    selected = inFrame;
+                    break;
+                }
+                // keep as fallback, decode into the previous key frame next
+                (inFrame, keyFrame) = (keyFrame, inFrame);
+                inFrame.Unref();
+                hasKeyFrame = true;
+            }
+            if (selected is null && endOfInput)
+            {
+                // no key frame at or after the capture time (e.g. the video is shorter): use the last one
+                selected = hasKeyFrame
+                    ? keyFrame
+                    : throw new InvalidOperationException("No key frame found in the video stream.");
+            }
         }
+        // ENCODE ******************************************************************************************************
+        gi.Src.AddFrame(selected);
+        if (!gi.Sink.TryGetFrame(outFrame))
+        {
+            throw new InvalidOperationException("Failed to transform frame.");
+        }
+        outCtx.WriteHeader();
+        encoderContext.SendFrame(outFrame);
+        while (encoderContext.TryReceivePacket(outPacket))
+        {
+            using var mjpeg2jpeg = AVBSFContext.AllocContext("mjpeg2jpeg");
+            mjpeg2jpeg.CopyInParametersFrom(outStream.CodecParameters);
+            mjpeg2jpeg.Init();
+            mjpeg2jpeg.SendPacket(outPacket);
+            if (!mjpeg2jpeg.TryReceivePacket(bsfPacket))
+            {
+                throw new InvalidOperationException("Failed to receive packet from mjpeg2jpeg.");
+            }
+            bsfPacket.StreamIndex = outStream.Index;
+            bsfPacket.Position = -1;
+            outCtx.InterleavedWriteFrame(bsfPacket);
+            bsfPacket.Unref();
+            mjpeg2jpeg.SendFlushPacket();
+            outPacket.Unref();
+        }
+        outFrame.Unref();
+        outCtx.InterleavedFlush();
+        outCtx.WriteTrailer();
     }
 
     public ValueTask WriteThumbnailAsync(Stream stream, TimeSpan captureTime, CancellationToken cancellationToken = default)

@@ -1,13 +1,17 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>NCoreUtils.Videos</RootNamespace>
   </PropertyGroup>
   <PropertyGroup>
     <EnableGoogleCloudStorage Condition=" '$(EnableGoogleCloudStorage)' == '' ">true</EnableGoogleCloudStorage>
     <EnableAzureBlobStorage Condition=" '$(EnableAzureBlobStorage)' == '' ">true</EnableAzureBlobStorage>
+    <!-- r2://bucket/key resources through the JSON based S3 proxy (Cloudflare R2) -->
+    <EnableR2Storage Condition=" '$(EnableR2Storage)' == '' ">true</EnableR2Storage>
+    <!-- file:// resources, local testing only -->
+    <EnableLocalStorage Condition=" '$(EnableLocalStorage)' == '' ">false</EnableLocalStorage>
     <GoogleCloudStorageCredentialsType
       Condition=" '$(EnableGoogleCloudStorage)' == 'true' And '$(GoogleCloudStorageCredentialsType)' == '' "
     >MetadataServer</GoogleCloudStorageCredentialsType>
@@ -18,6 +22,8 @@
     -->
     <DefineConstants Condition=" '$(EnableGoogleCloudStorage)' == 'true' ">$(DefineConstants);EnableGoogleCloudStorage</DefineConstants>
     <DefineConstants Condition=" '$(EnableAzureBlobStorage)' == 'true' ">$(DefineConstants);EnableAzureBlobStorage</DefineConstants>
+    <DefineConstants Condition=" '$(EnableR2Storage)' == 'true' ">$(DefineConstants);EnableR2Storage</DefineConstants>
+    <DefineConstants Condition=" '$(EnableLocalStorage)' == 'true' ">$(DefineConstants);EnableLocalStorage</DefineConstants>
     <DefineConstants Condition=" '$(EnableGoogleFluentdLogging)' == 'true' ">$(DefineConstants);EnableGoogleFluentdLogging</DefineConstants>
     <DefineConstants Condition=" '$(GoogleCloudStorageCredentialsType)' == 'MetadataServer' ">$(DefineConstants);EnableGoogleMetadataServer</DefineConstants>
   </PropertyGroup>
@@ -25,30 +31,33 @@
     <ProjectReference Include="..\NCoreUtils.Videos.FFMpeg\NCoreUtils.Videos.FFMpeg.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="8.0.1" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="8.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Configuration" Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference
       Include="NCoreUtils.Extensions.Google.Cloud.Storage.ServiceAccount"
-      Version="8.1.6"
+      Version="10.0.0"
       Condition=" '$(GoogleCloudStorageCredentialsType)' == 'ServiceAccount' "
     />
     <PackageReference
       Include="NCoreUtils.Extensions.Google.Cloud.Storage.MetadataServer"
-      Version="8.1.6-rc01"
+      Version="10.0.0"
       Condition=" '$(GoogleCloudStorageCredentialsType)' == 'MetadataServer' "
     />
-    <PackageReference Include="NCoreUtils.Resources.Google.Cloud.Storage" Version="8.1.1" Condition=" '$(EnableGoogleCloudStorage)' == 'true' " />
-    <PackageReference Include="NCoreUtils.Resources.Azure.Blob" Version="8.0.1" Condition=" '$(EnableAzureBlobStorage)' == 'true' " />
-    <PackageReference Include="NCoreUtils.Resources.FileSystem" Version="8.0.1" Condition=" '$(EnableLocalStorage)' == 'true' " />
+    <PackageReference Include="NCoreUtils.Resources.Google.Cloud.Storage" Version="10.0.0" Condition=" '$(EnableGoogleCloudStorage)' == 'true' " />
+    <PackageReference Include="NCoreUtils.Resources.Azure.Blob" Version="10.0.0" Condition=" '$(EnableAzureBlobStorage)' == 'true' " />
+    <PackageReference Include="NCoreUtils.Resources.S3Proxy" Version="10.0.0" Condition=" '$(EnableR2Storage)' == 'true' " />
+    <PackageReference Include="NCoreUtils.Resources.FileSystem" Version="10.0.0" Condition=" '$(EnableLocalStorage)' == 'true' " />
   </ItemGroup>
   <ItemGroup Condition=" '$(EnableGoogleFluentdLogging)' == 'true' ">
-    <PackageReference Include="NCoreUtils.Logging" Version="8.1.0-rc00" />
-    <PackageReference Include="NCoreUtils.Logging.Google.Fluentd" Version="8.1.0-rc00" />
+    <PackageReference Include="NCoreUtils.Logging" Version="10.0.0-rc01" />
+    <PackageReference Include="NCoreUtils.Logging.Google.Fluentd" Version="10.0.0-rc01" />
   </ItemGroup>
   <ItemGroup Condition=" '$(EnableGoogleFluentdLogging)' != 'true' ">
-    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="8.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="10.0.0" />
   </ItemGroup>
 </Project>

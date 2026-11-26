@@ -23,7 +23,7 @@ public abstract class CoreStartup : Generic.CoreStartup
     private static ForwardedHeadersOptions ConfigureForwardedHeaders()
     {
         var opts = new ForwardedHeadersOptions();
-        opts.KnownNetworks.Clear();
+        opts.KnownIPNetworks.Clear();
         opts.KnownProxies.Clear();
         opts.ForwardedHeaders = ForwardedHeaders.All;
         return opts;
